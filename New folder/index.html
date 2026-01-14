@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Elite QR Studio | Pro Fix</title>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-database-compat.js"></script>
+
+    <style>
+        :root { --p: #00f2fe; --s: #4facfe; --bg: #0b0e14; }
+        * { margin:0; padding:0; box-sizing:border-box; font-family:'Outfit',sans-serif; }
+        body { background: var(--bg) radial-gradient(circle at 10% 10%, #1e1b4b 0%, #0b0e14 100%); min-height:100vh; display:flex; justify-content:center; align-items:center; color:white; padding:20px; }
+        .container { width:100%; max-width:440px; }
+        .card { background: rgba(22, 27, 34, 0.98); border: 1px solid rgba(255,255,255,0.1); border-radius:28px; padding:25px; box-shadow:0 25px 50px rgba(0,0,0,0.5); display:none; }
+        input { width:100%; padding:14px; margin:10px 0; background:#0d1117; border:1px solid #30363d; border-radius:12px; color:white; outline:none; }
+        .btn { width:100%; padding:14px; background:linear-gradient(90deg, var(--p), var(--s)); border:none; border-radius:12px; color:#0d1117; font-weight:800; cursor:pointer; margin-top:10px; transition:0.3s; }
+        .mode-selector { display:flex; gap:10px; margin-bottom:15px; }
+        .mode-btn { flex:1; padding:10px; border-radius:10px; border:1px solid #334155; background:#0d1117; color:#8b949e; cursor:pointer; font-size:0.8rem; }
+        .mode-btn.active { border-color:var(--p); color:var(--p); background:rgba(0,242,254,0.05); }
+        .user-nav { display:flex; align-items:center; justify-content:space-between; margin-bottom:20px; border-bottom:1px solid #334155; padding-bottom:10px; }
+        .user-nav img { width:45px; height:45px; border-radius:50%; border:2px solid var(--p); object-fit:cover; }
+        
+        #qr-preview-area { position:relative; width:260px; height:260px; margin:20px auto; border-radius:20px; overflow:hidden; display:none; background:white; }
+        #bg-photo { position:absolute; width:100%; height:100%; object-fit:cover; display:none; }
+        #qr-overlay { position:absolute; width:100%; height:100%; top:0; left:0; mix-blend-mode: multiply; }
+        #center-logo { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); width:60px; height:60px; border-radius:50%; border:3px solid white; display:none; object-fit: cover; background: white;}
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div id="auth-screen" class="card" style="display:block; text-align:center;">
+        <i class="fa-solid fa-cloud-shield" style="font-size:50px; color:var(--p); margin-bottom:15px;"></i>
+        <h2>Login to Studio</h2>
+        <input type="email" id="email" placeholder="Email Address">
+        <input type="password" id="pass" placeholder="Password">
+        <button class="btn" onclick="handleAuth()">Access Studio</button>
+    </div>
+
+    <div id="app-screen" class="card">
+        <div class="user-nav">
+            <div style="display:flex; align-items:center; gap:10px;">
+                <img id="u-pic" src="" onclick="document.getElementById('profile-upload').click()">
+                <span id="u-display-name">Vault Studio</span>
+            </div>
+            <i class="fa-solid fa-power-off" style="color:#f87171; cursor:pointer;" onclick="logout()"></i>
+        </div>
+        <input type="file" id="profile-upload" hidden accept="image/*" onchange="updateProfilePic(event)">
+
+        <div class="mode-selector">
+            <button class="mode-btn active" id="m-norm" onclick="setMode('normal')">Logo QR</button>
+            <button class="mode-btn" id="m-img" onclick="setMode('image')">Image QR</button>
+        </div>
+
+        <input type="text" id="qr-input" placeholder="Type content here...">
+        
+        <div id="image-upload-section" style="display:none; text-align:center; border:1px dashed #334155; padding:15px; border-radius:15px; margin-bottom:10px;">
+            <p style="font-size:0.75rem;">Custom Background (Optional)</p>
+            <button class="btn" style="background:#334155; color:white; width:auto; padding:5px 15px;" onclick="document.getElementById('qr-bg-file').click()">Select Photo</button>
+            <input type="file" id="qr-bg-file" hidden accept="image/*" onchange="loadQRBackground(event)">
+        </div>
+
+        <button class="btn" onclick="generateMagicQR()">Generate Magic QR</button>
+
+        <div id="qr-preview-area">
+            <img id="bg-photo">
+            <img id="qr-overlay" crossorigin="anonymous">
+            <img id="center-logo">
+        </div>
+
+        <button id="dl-btn" class="btn" style="display:none; background:#10b981;" onclick="downloadMagic()">Download PNG</button>
+    </div>
+</div>
+
+<canvas id="final-cv" width="800" height="800" style="display:none;"></canvas>
+
+<script>
+    // --- FIREBASE CONFIG (এখানে আপনার ডাটা বসান) ---
+    const firebaseConfig = { apiKey: "...", authDomain: "...", databaseURL: "...", projectId: "...", appId: "..." };
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+
+    let mode = 'normal';
+    let qrBgData = "";
+    let userProfile = { name: "User", pic: "https://ui-avatars.com/api/?name=User" };
+
+    function handleAuth() {
+        const e = document.getElementById('email').value;
+        const p = document.getElementById('pass').value;
+        firebase.auth().signInWithEmailAndPassword(e, p).catch(() => firebase.auth().createUserWithEmailAndPassword(e, p));
+    }
+
+    firebase.auth().onAuthStateChanged(user => {
+        if(user) {
+            document.getElementById('auth-screen').style.display = 'none';
+            document.getElementById('app-screen').style.display = 'block';
+            document.getElementById('u-display-name').innerText = user.email.split('@')[0];
+            document.getElementById('u-pic').src = userProfile.pic;
+        }
+    });
+
+    function setMode(m) {
+        mode = m;
+        document.getElementById('m-norm').classList.toggle('active', m === 'normal');
+        document.getElementById('m-img').classList.toggle('active', m === 'image');
+        document.getElementById('image-upload-section').style.display = m === 'image' ? 'block' : 'none';
+    }
+
+    function loadQRBackground(e) {
+        const r = new FileReader();
+        r.onload = () => { qrBgData = r.result; document.getElementById('bg-photo').src = r.result; document.getElementById('bg-photo').style.display = 'block'; };
+        r.readAsDataURL(e.target.files[0]);
+    }
+
+    function generateMagicQR() {
+        const text = document.getElementById('qr-input').value;
+        if(!text) return;
+
+        // মালিক হিসেবে ডাটাবেজে সেভ করুন
+        const user = firebase.auth().currentUser;
+        db.ref('qr_logs/' + user.uid).push({ text, time: new Date().toISOString() });
+
+        const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=800x800&data=${encodeURIComponent(text)}&margin=10`;
+        const qrImg = document.getElementById('qr-overlay');
+        qrImg.src = qrUrl;
+
+        qrImg.onload = () => {
+            document.getElementById('qr-preview-area').style.display = 'block';
+            document.getElementById('dl-btn').style.display = 'block';
+            const logo = document.getElementById('center-logo');
+            const bg = document.getElementById('bg-photo');
+
+            if(mode === 'normal') {
+                logo.src = userProfile.pic; logo.style.display = 'block'; bg.style.display = 'none';
+            } else {
+                logo.style.display = 'none'; bg.src = qrBgData || userProfile.pic; bg.style.display = 'block';
+            }
+        };
+    }
+
+    async function downloadMagic() {
+        const cv = document.getElementById('final-cv'), ctx = cv.getContext('2d');
+        ctx.fillStyle = "white"; ctx.fillRect(0,0,800,800);
+        
+        if(mode === 'image') {
+            const bg = document.getElementById('bg-photo');
+            ctx.drawImage(bg, 0, 0, 800, 800);
+            ctx.globalAlpha = 0.8; 
+        }
+        
+        // GoQR ইমেজটি ড্র করার আগে ফ্রেশ কপি নিতে হবে
+        const qrImage = new Image();
+        qrImage.crossOrigin = "anonymous";
+        qrImage.src = document.getElementById('qr-overlay').src;
+        
+        qrImage.onload = () => {
+            ctx.drawImage(qrImage, 0, 0, 800, 800);
+            if(mode === 'normal') {
+                ctx.globalAlpha = 1.0;
+                const s = 180, p = (800-s)/2;
+                ctx.beginPath(); ctx.arc(400,400,s/2+15,0,Math.PI*2); ctx.fillStyle="white"; ctx.fill();
+                ctx.save(); ctx.beginPath(); ctx.arc(400,400,s/2,0,Math.PI*2); ctx.clip();
+                ctx.drawImage(document.getElementById('u-pic'), p, p, s, s); ctx.restore();
+            }
+            const a = document.createElement('a'); a.download = 'Elite_QR.png'; a.href = cv.toDataURL(); a.click();
+        };
+    }
+
+    function logout() { firebase.auth().signOut(); location.reload(); }
+</script>
+</body>
+</html>
